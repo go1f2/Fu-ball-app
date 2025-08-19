@@ -1,0 +1,1040 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>Weekend Football League – Webapp</title>
+
+  <!-- Tailwind (für Dev) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>tailwind.config={theme:{extend:{}}}</script>
+
+  <!-- React 18 UMD + Babel -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <!-- Supabase JS v2 -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
+  <style>
+    html,body{height:100%}
+    /* Fester schwarzer Grund + Akzent-Layer als fixed Overlay (Scroll-Fix) */
+    body{ background:#0a0a0a; }
+    .bg-accents{
+      position:fixed; inset:0; z-index:-1;
+      background:
+        radial-gradient(1200px 600px at 0% 0%, rgba(16,185,129,.22), transparent),
+        radial-gradient(900px 500px at 100% 0%, rgba(56,189,248,.18), transparent);
+    }
+  </style>
+</head>
+<body class="min-h-screen text-white antialiased">
+  <!-- Akzent-Overlay (fixiert) -->
+  <div class="bg-accents"></div>
+
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const {useState,useEffect,useMemo} = React;
+
+    // ===== Supabase Client (NEUES PROJEKT) =====
+    const SUPABASE_URL = 'https://khammuyrvrnelwdlcnbr.supabase.co';
+    const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtoYW1tdXlydnJuZWx3ZGxjbmJyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTUzMjA0MjcsImV4cCI6MjA3MDg5NjQyN30.DMT1bXmjngcNB351hG3OzVi9hm5WnOqEHrg48hBhfSQ';
+    const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      auth:{persistSession:true, autoRefreshToken:true, detectSessionInUrl:true}
+    });
+
+    // ===== UI Helfer =====
+    const Card = ({children,className=""}) => (
+      <div className={`rounded-2xl bg-white/5 backdrop-blur-sm ring-1 ring-white/10 shadow-xl ${className}`}>{children}</div>
+    );
+
+    const Icon = ({children,className="w-5 h-5"}) => (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+           strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+           className={className}>{children}</svg>
+    );
+    const IconMenu = ({className="w-6 h-6"}) => (
+      <Icon className={className}>
+        <line x1="3" y1="6" x2="21" y2="6"></line>
+        <line x1="3" y1="12" x2="21" y2="12"></line>
+        <line x1="3" y1="18" x2="21" y2="18"></line>
+      </Icon>
+    );
+    const IconChevronRight=({className="w-4 h-4"})=>(<Icon className={className}><polyline points="9 18 15 12 9 6"/></Icon>);
+    const IconArrowLeft=({className="w-4 h-4"})=>(<Icon className={className}><polyline points="15 18 9 12 15 6"/></Icon>);
+    const IconUsers=({className="w-6 h-6"})=>(
+      <Icon className={className}>
+        <path d="M17 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2"/>
+        <circle cx="9" cy="7" r="4"/>
+        <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
+        <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+      </Icon>
+    );
+    const IconPlay=({className="w-4 h-4"})=>(<Icon className={className}><polygon points="5,3 19,12 5,21"/></Icon>);
+
+    function BrandLogo({className="w-9 h-9"}){
+      return (
+        <svg viewBox="0 0 64 64" className={className} aria-label="WFL Logo">
+          <defs>
+            <linearGradient id="g" x1="0" x2="1" y1="0" y2="1">
+              <stop offset="0%" stopColor="#22c55e"/><stop offset="100%" stopColor="#0ea5e9"/>
+            </linearGradient>
+          </defs>
+          <circle cx="32" cy="32" r="30" fill="url(#g)"/>
+          <circle cx="32" cy="32" r="26" fill="transparent" stroke="white" strokeWidth="2.5"/>
+          <g fill="none" stroke="white" strokeWidth="2.5" strokeLinecap="round">
+            <polygon points="32,14 22,24 27,40 37,40 42,24"/>
+            <path d="M22 24 L14 28 M42 24 L50 28"/>
+            <path d="M27 40 L24 48 M37 40 L40 48"/>
+          </g>
+        </svg>
+      );
+    }
+
+    // ===== Utilities =====
+    const sleep = (ms)=>new Promise(r=>setTimeout(r,ms));
+    const groupSizeOf = (t)=> t==='duo'?2 : t==='trio'?3 : t==='team'?5 : 1;
+    const zeitHM   = (d)=> d.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'});
+
+    // Für Slots (nur Anzeige) – DYNAMISCH nach total_capacity: slotCount = total_capacity/5
+    function reservedMatrixFromConfirmed(confirmedRegs, slotCount){
+      const count = Math.max(1, slotCount|0);
+      const slots = Array(count).fill(0);
+      (confirmedRegs||[]).forEach(r=>{
+        let need = groupSizeOf(r.anmeldetyp||'solo');
+        for(let i=0;i<count && need>0;i++){
+          const free = 5 - slots[i];
+          if(free>0){ const take = Math.min(free, need); slots[i]+=take; need-=take; }
+        }
+      });
+      return slots.map(n => Array.from({length:5},(_,i)=> i<n));
+    }
+
+    // ===== Auth ↔ Players =====
+    async function getOrCreatePlayerForUser(user){
+      if(!user) return null;
+      const { data: row } = await supabase.from('players')
+        .select('id,name,email,points,deleted_at')
+        .eq('auth_user_id', user.id)
+        .maybeSingle();
+
+      if(row?.deleted_at){
+        alert('Dein Konto wurde gelöscht (Soft-Delete). Bitte neuen Account anlegen.');
+        await supabase.auth.signOut();
+        return null;
+      }
+      if(row?.id) return row;
+
+      const name = user.user_metadata?.name || user.email || 'Spieler';
+      const email = user.email || null;
+      const { data: ins, error } = await supabase.from('players')
+        .insert([{ auth_user_id:user.id, name, email, points:0 }])
+        .select().single();
+      if(error){ console.error(error); return null; }
+      return ins;
+    }
+
+    // ===== Seiten =====
+    function SideNav({open,setOpen,navigate,onLogout}){
+      if(!open) return null;
+      const links = [
+        {key:'dashboard',label:'Startseite'},
+        {key:'gamedays',label:'Spieltage'},
+        {key:'ranking',label:'Tabelle'},
+        {key:'friends',label:'Freundesliste'},
+        {key:'account',label:'Konto verwalten'},
+      ];
+      return (
+        <>
+          <div className="fixed inset-0 bg-black/50 z-40" onClick={()=>setOpen(false)}></div>
+          <aside className="fixed left-0 top-0 bottom-0 w-[300px] z-50 bg-neutral-900 border-r border-white/10 p-6 flex flex-col">
+            <div className="flex items-center gap-3 mb-6">
+              <BrandLogo/><div className="font-bold tracking-tight">WFL</div>
+            </div>
+            <nav className="flex-1 space-y-1">
+              {links.map(l=>(
+                <button key={l.key}
+                        onClick={()=>{navigate(l.key); setOpen(false);}}
+                        className="w-full text-left px-3 py-2 rounded-xl hover:bg-white/10">
+                  {l.label}
+                </button>
+              ))}
+            </nav>
+            <button onClick={()=>{setOpen(false); onLogout?.();}}
+                    className="mt-4 inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15">
+              Ausloggen
+            </button>
+          </aside>
+        </>
+      );
+    }
+
+    function LoginPage({onSuccess, goRegister}){
+      const [email,setEmail]=useState('');
+      const [pwd,setPwd]=useState('');
+      const [msg,setMsg]=useState('');
+      async function handleLogin(){
+        setMsg('Anmeldung…');
+        const { error } = await supabase.auth.signInWithPassword({ email, password:pwd });
+        if(error){ setMsg('❌ '+error.message); return; }
+        setMsg('✅ Eingeloggt'); await sleep(300);
+        onSuccess?.();
+      }
+      return (
+        <div className="max-w-md mx-auto space-y-6">
+          <div className="flex items-center justify-center gap-3 mt-4">
+            <BrandLogo/><div className="text-xl font-extrabold tracking-tight">Weekend Football League</div>
+          </div>
+
+          <Card className="p-5 space-y-2">
+            <div className="text-lg font-semibold">Einloggen</div>
+
+            <label className="text-sm text-white/70">E-Mail</label>
+            <input type="email" className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10"
+                   value={email} onChange={e=>setEmail(e.target.value)} placeholder="dein@mail.de"/>
+
+            <label className="text-sm text-white/70 mt-2">Passwort</label>
+            <input type="password" className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10"
+                   value={pwd} onChange={e=>setPwd(e.target.value)} placeholder="••••••••"/>
+
+            <button onClick={handleLogin}
+                    className="mt-3 w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-black font-semibold py-2">
+              Einloggen
+            </button>
+            <div className="text-sm">{msg}</div>
+            <div className="text-xs text-white/60">
+              Kein Konto? <button onClick={goRegister} className="underline underline-offset-2">Jetzt erstellen</button>
+            </div>
+          </Card>
+
+          <Card className="p-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="text-sm sm:text-base">Guck dir das Vorstellungsvideo zu unserer Liga</div>
+              <button className="inline-flex items-center gap-2 rounded-xl bg-white/10 hover:bg-white/15 px-3 py-1.5 text-sm">
+                Zum Video <IconPlay/>
+              </button>
+            </div>
+          </Card>
+        </div>
+      );
+    }
+
+    function RegisterPage({onDone}){
+      const [name,setName]=useState('');
+      const [email,setEmail]=useState('');
+      const [pwd,setPwd]=useState('');
+      const [msg,setMsg]=useState('');
+
+      async function handleRegister(){
+        if(!name || !email || !pwd){ setMsg('Bitte alle Felder ausfüllen.'); return; }
+        setMsg('Erstelle Account…');
+        const { data, error } = await supabase.auth.signUp({ email, password: pwd, options:{ data:{ name } }});
+        if(error){ setMsg('❌ '+error.message); return; }
+        const user = data.user;
+        if(user?.id){
+          const { data: ex } = await supabase.from('players').select('id').eq('auth_user_id', user.id).maybeSingle();
+          if(!ex){
+            await supabase.from('players').insert([{ auth_user_id:user.id, name, email, points:0 }]);
+          }
+        }
+        setMsg('✅ Account erstellt. Bitte einloggen.');
+        await sleep(500);
+        onDone?.();
+      }
+
+      return (
+        <div className="max-w-md mx-auto space-y-6">
+          <div className="flex items-center justify-center gap-3 mt-4">
+            <BrandLogo/><div className="text-xl font-extrabold tracking-tight">Konto erstellen</div>
+          </div>
+          <Card className="p-5 space-y-2">
+            <label className="text-sm text-white/70">Nutzername</label>
+            <input className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10"
+                   value={name} onChange={e=>setName(e.target.value)} placeholder="z. B. Alex"/>
+
+            <label className="text-sm text-white/70 mt-2">E-Mail</label>
+            <input type="email" className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10"
+                   value={email} onChange={e=>setEmail(e.target.value)} placeholder="dein@mail.de"/>
+
+            <label className="text-sm text-white/70 mt-2">Passwort</label>
+            <input type="password" className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10"
+                   value={pwd} onChange={e=>setPwd(e.target.value)} placeholder="••••••••"/>
+
+            <button onClick={handleRegister}
+                    className="mt-3 w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-black font-semibold py-2">
+              Registrieren
+            </button>
+            <div className="text-sm">{msg}</div>
+          </Card>
+        </div>
+      );
+    }
+
+    function Dashboard({me, top3, onGoGamedays}){
+      return (
+        <div className="space-y-6">
+          <div className="flex items-center justify-between">
+            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">Hallo {me?.name || 'Spieler'}</h1>
+            <BrandLogo/>
+          </div>
+
+          <Card className="p-4">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 items-center">
+              <div className="col-span-2">
+                <div className="text-base font-semibold">{me?.name || '–'}</div>
+              </div>
+              <div>
+                <div className="text-sm text-white/70">Punkte</div>
+                <div className="text-2xl font-extrabold">{me?.points ?? 0}</div>
+              </div>
+              <div>
+                <div className="text-sm text-white/70">Tabellenposition</div>
+                <div className="text-2xl font-extrabold">{me?.rank ? `${me.rank}ter` : '–'}</div>
+              </div>
+            </div>
+          </Card>
+
+          <Card className="p-4">
+            <div className="flex items-center gap-2 mb-3">
+              <IconUsers/><h2 className="text-lg font-semibold">Top 3-Spieler</h2>
+            </div>
+            <div className="divide-y divide-white/10">
+              {top3.map((p,i)=>(
+                <div key={p.id} className="flex items-center justify-between py-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-8 text-center font-semibold">{i+1}.</div>
+                    <div className="font-medium">{p.name}</div>
+                  </div>
+                  <div className="font-bold">{p.points ?? 0}</div>
+                </div>
+              ))}
+              {top3.length===0 && <div className="py-4 text-sm text-white/70">Noch keine Spieler.</div>}
+            </div>
+          </Card>
+
+          {/* Anmelde-CTA */}
+          <div className="relative">
+            <div className="pointer-events-none absolute inset-0 rounded-3xl bg-gradient-to-br from-emerald-500/15 to-sky-500/15 blur-xl"></div>
+            <Card className="relative p-5 ring-1 ring-emerald-400/30 shadow-xl shadow-emerald-500/10 bg-gradient-to-br from-white/5 to-white/10">
+              <div className="flex items-start gap-3">
+                <div className="mt-0.5"><IconUsers className="text-emerald-400"/></div>
+                <div className="flex-1">
+                  <div className="text-base sm:text-lg font-semibold">melde dich für die nächsten Spieltage an</div>
+                  <button onClick={onGoGamedays}
+                          className="mt-3 w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-black font-semibold px-4 py-2 text-sm">
+                    Los geht’s <IconChevronRight/>
+                  </button>
+                </div>
+              </div>
+            </Card>
+          </div>
+
+          <Card className="p-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="text-sm sm:text-base">Guck dir das Vorstellungsvideo zu unserer Liga</div>
+              <button className="inline-flex items-center gap-2 rounded-xl bg-white/10 hover:bg-white/15 px-3 py-1.5 text-sm">
+                Zum Video <IconPlay/>
+              </button>
+            </div>
+          </Card>
+        </div>
+      );
+    }
+
+    function GamedaysPage({ meId, gamedays, regsByDay, unitsByDay, onEintragen, onCancelPending }){
+      const zeit = (iso)=> iso ? ('ab ' + zeitHM(new Date(iso))) : 'ab –:–';
+      return (
+        <div className="space-y-6">
+          <h1 className="text-2xl font-bold tracking-tight">Spieltage</h1>
+
+          <div className="grid sm:grid-cols-2 gap-4">
+            {gamedays.map(g=>{
+              const myReg = regsByDay[g.id];
+              return (
+                <Card key={g.id} className="p-4 space-y-3">
+                  {!myReg || myReg.status==='cancelled' ? (
+                    <>
+                      <div className="text-xl font-bold">{g.label}</div>
+                      <div className="text-sm text-white/70">{zeit(g.start_at)}</div>
+                      <div className="flex items-center justify-between">
+                        <div className="text-sm text-white/70">freie Plätze / Gesamt</div>
+                        <div className="text-lg font-bold">{Math.max(0,g.free)}/{g.total_capacity}</div>
+                      </div>
+                      <button onClick={()=>onEintragen(g)}
+                              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-black font-semibold py-2">
+                        Eintragen <IconChevronRight/>
+                      </button>
+                    </>
+                  ) : myReg.status==='pending' ? (
+                    <>
+                      <div className="text-xl font-extrabold text-yellow-300">Anfrage geschickt!</div>
+                      <div className="text-sm text-white/80">Deine Anfrage wird nach Zahlungseingang der Teilnahmegebühr vom Admin bestätigt.</div>
+                      <button onClick={()=>onCancelPending(myReg.id)}
+                              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-white/10 hover:bg-white/15 text-white font-semibold py-2">
+                        Anfrage stornieren
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <div className="text-xl font-extrabold text-emerald-300">Anfrage bestätigt!</div>
+                      <div className="text-sm text-white/80">Am Donnerstag kannst du in dieser Seite die Details deiner Spieleinheiten lesen.</div>
+
+                      {(unitsByDay[g.id]||[]).length>0 && (
+                        <div className="grid md:grid-cols-2 gap-3 pt-2">
+                          {unitsByDay[g.id].map(u=>(
+                            <div key={u.id} className="rounded-xl bg-white/5 border border-white/10 p-3">
+                              <div className="font-semibold mb-1">{u.name}</div>
+                              <div className="text-sm text-white/80">Zeit: {u.time_from||'-'}–{u.time_to||'-'}</div>
+                              <div className="text-sm text-white/80">Ort: {u.location||'-'}</div>
+                              <div className="text-sm font-semibold mt-1">Dein Team: {u.side||'-'}</div>
+                              {/* NEU: optionale Notiz des Admins anzeigen (falls vorhanden) */}
+                              {(u.note ?? u.notes ?? u.admin_note ?? u.description) && (
+                                <div className="text-sm text-white/80 mt-1">
+                                  Notiz: {u.note ?? u.notes ?? u.admin_note ?? u.description}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </Card>
+              );
+            })}
+            {gamedays.length===0 && <div className="text-sm text-white/70">Noch keine Spieltage.</div>}
+          </div>
+        </div>
+      );
+    }
+
+    function RegisterStep1({ gameday, form, setForm, onNext, onBack, friends }){
+      const groupSize = form.type==='duo'?2 : form.type==='trio'?3 : form.type==='team'?5 : 1;
+      const needFriends = Math.max(0, groupSize-1);
+      const canContinue = form.mode==='solo' || (form.mode==='with' && form.selected.length===needFriends);
+
+      function toggleFriend(p){
+        const has = form.selected.find(x=>x.id===p.id);
+        if(has){
+          setForm(f=>({...f, selected: f.selected.filter(x=>x.id!==p.id)}));
+        }else{
+          if(form.selected.length>=needFriends) return;
+          setForm(f=>({...f, selected:[...f.selected, p]}));
+        }
+      }
+
+      return (
+        <div className="space-y-6">
+          <div className="flex items-center justify-between">
+            <button onClick={onBack} className="inline-flex items-center gap-1 text-sm px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15">
+              <IconArrowLeft/> Zurück
+            </button>
+            <div className="text-sm text-white/60">Schritt 2/3</div>
+          </div>
+
+          <h1 className="text-2xl font-bold tracking-tight">Anmeldung für {gameday?.label}</h1>
+          {gameday?.notes && (
+            <Card className="p-3"><div className="text-sm"><span className="text-white/70">Info vom Admin:</span> {gameday.notes}</div></Card>
+          )}
+
+          <Card className="p-4">
+            <div className="grid sm:grid-cols-2 gap-4">
+              <button onClick={()=>setForm(f=>({ ...f, mode:'solo', type:'solo', selected:[] })) }
+                      className={`rounded-2xl p-5 border text-left transition ${form.mode==='solo' ? 'border-emerald-400 bg-white/10' : 'border-white/10 bg-white/5 hover:bg-white/10'}`}>
+                <div className="text-lg font-bold mb-1">Solo</div>
+                <div className="text-sm text-white/70">Lass uns nette Spielpartner für dich finden.</div>
+              </button>
+
+              <button onClick={()=>setForm(f=>({ ...f, mode:'with', type:'duo', selected:[] })) }
+                      className={`rounded-2xl p-5 border text-left transition ${form.mode==='with' ? 'border-emerald-400 bg-white/10' : 'border-white/10 bg-white/5 hover:bg-white/10'}`}>
+                <div className="text-lg font-bold mb-1">Mit Freunden</div>
+                <div className="text-sm text-white/70">zusammen als Duo/Trio/Team antreten.</div>
+              </button>
+            </div>
+          </Card>
+
+          {form.mode==='with' && (
+            <Card className="p-4 space-y-4">
+              <div className="grid grid-cols-3 gap-2">
+                {['duo','trio','team'].map(t=>(
+                  <button key={t} onClick={()=>setForm(f=>({ ...f, type:t, selected:[] }))}
+                          className={`px-3 py-2 rounded-xl border font-semibold ${form.type===t ? 'border-emerald-400 bg-white/10' : 'border-white/10 bg-white/5 hover:bg-white/10'}`}>
+                    {t==='duo'?'Duo':t==='trio'?'Trio':'Ganzes Team'}
+                  </button>
+                ))}
+              </div>
+
+              <div>
+                <div className="text-sm text-white/70 mb-2">Deine bestätigten Freunde</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {friends.map(p=>{
+                    const active = form.selected.find(x=>x.id===p.id);
+                    const disabled = !active && form.selected.length>=needFriends;
+                    return (
+                      <div key={p.id} className="flex items-center justify-between rounded-xl bg-white/5 border border-white/10 px-3 py-2">
+                        <div>
+                          <div className="font-semibold">{p.name}</div>
+                          <div className="text-xs text-white/60">Punkte {p.points ?? 0}</div>
+                        </div>
+                        <button disabled={disabled} onClick={()=>toggleFriend(p)}
+                                className={`px-3 py-1.5 rounded-xl text-sm ${active?'bg-emerald-500 text-black':'bg-white/10 hover:bg-white/15'}`}>
+                          {active?'✓ Ausgewählt':'+ Wählen'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                  {friends.length===0 && <div className="text-xs text-white/60">Du hast noch keine bestätigten Freunde.</div>}
+                </div>
+              </div>
+            </Card>
+          )}
+
+          <div>
+            <button onClick={()=>{ if(!canContinue){ alert('Bitte Auswahl vervollständigen.'); return; } onNext(); }}
+                    className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-black font-semibold px-5 py-2">
+              Weiter <IconChevronRight/>
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    function RegisterStep2({ gameday, form, onSubmit, onBack }){
+      const groupSize = groupSizeOf(form.type);
+      const slotCount = Math.max(1, Math.floor((gameday?.total_capacity || 20)/5));
+      // 20 TN (4 Slots) => 1 Spalte; >=30 TN => 2 Spalten
+      const colCount = (slotCount === 4 ? 1 : 2);
+
+      const [reserved,setReserved]=useState([]); // Matrix [slot][5] => true = rot (bestätigt)
+      const [selected,setSelected]=useState(null); // {slot, count}
+
+      // Reset bei Slot-Anzahl-Änderung
+      useEffect(()=>{
+        setReserved(Array.from({length:slotCount}, ()=> Array(5).fill(false)));
+        setSelected(null);
+      },[slotCount]);
+
+      // Rot nur aus CONFIRMED-Anmeldungen berechnen (Pending beeinflusst NUR Restplätze in Übersicht)
+      useEffect(()=>{(async()=>{
+        if(!gameday?.id) return;
+        const { data } = await supabase.from('spieltagsanmeldung')
+          .select('anmeldetyp,status')
+          .eq('spieltag_id', gameday.id)
+          .eq('status','confirmed');
+        setReserved(reservedMatrixFromConfirmed(data||[], slotCount));
+      })();},[gameday?.id, slotCount]);
+
+      // Klick auf konkrete Kachel -> Gelb NUR in diesem Slot, wenn genug frei
+      function onTileClick(sIdx){
+        const row = reserved[sIdx] || [false,false,false,false,false];
+        const already = row.filter(Boolean).length;
+        const free = 5 - already;
+        if(free >= groupSize){ setSelected({slot:sIdx, count:groupSize}); }
+        else { alert('In diesem Slot sind nicht genug freie Plätze für eure Gruppe.'); }
+      }
+
+      return (
+        <div className="space-y-6">
+          <div className="flex items-center justify-between">
+            <button onClick={onBack} className="inline-flex items-center gap-1 text-sm px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15">
+              <IconArrowLeft/> Zurück
+            </button>
+            <div className="text-sm text-white/60">Schritt 3/3</div>
+          </div>
+
+          <h1 className="text-2xl font-bold tracking-tight">Wähle deinen Platz</h1>
+
+          <Card className="p-4">
+            <div className="grid gap-4" style={{gridTemplateColumns:`repeat(${colCount}, minmax(0, 1fr))`}}>
+              {Array.from({length:slotCount}, (_,sIdx)=>{
+                const row = reserved[sIdx] || [false,false,false,false,false];
+                const taken = row.filter(Boolean).length;
+                const full = taken===5;
+                // Gelb: erste freien Kreise im ausgewählten Slot
+                let yellow = [];
+                if(selected?.slot===sIdx){
+                  for(let j=0;j<5 && yellow.length<selected.count;j++){
+                    if(!row[j]) yellow.push(j);
+                  }
+                }
+                const Tile = (
+                  <div className={`rounded-xl border p-4 ${full?'border-white/10 bg-white/5 opacity-60':'border-white/10 bg-white/5 hover:bg-white/10 cursor-pointer'}`}
+                       onClick={full?undefined:()=>onTileClick(sIdx)}>
+                    <div className="text-sm text-white/70 mb-3">Team-Slot {sIdx+1}</div>
+                    <div className="flex items-center gap-3">
+                      {row.map((isRed,i)=>{
+                        const isYellow = yellow.includes(i);
+                        return (
+                          <div key={i}
+                               className={`w-8 h-8 rounded-full border-2 ${isRed?'bg-rose-500 border-rose-300':isYellow?'bg-yellow-400 border-yellow-300 ring-4 ring-white/40':'bg-emerald-500 border-emerald-300'}`}></div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+                return <div key={sIdx}>{Tile}</div>;
+              })}
+            </div>
+
+            <div className="pt-2 text-xs text-white/70">
+              Hinweis: Diese Team-Slots dienen nur der Organisation und haben <span className="font-semibold text-white">keine Bedeutung</span> für die spätere Teamszusammenstellung.
+            </div>
+
+            <div className="pt-4">
+              <button onClick={()=>{ if(!selected){ alert('Bitte eine Slot-Kachel anklicken.'); return; } onSubmit(); }}
+                      className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-black font-semibold px-5 py-2">
+                Anfrage senden <IconChevronRight/>
+              </button>
+            </div>
+          </Card>
+        </div>
+      );
+    }
+
+    function PaymentPage({gameday, form, onBackHome}){
+      const pricePerPlayer = 10;
+      const count = groupSizeOf(form.type);
+      const amount = pricePerPlayer * count;
+      return (
+        <div className="space-y-6">
+          <h1 className="text-2xl font-bold tracking-tight">Zahlung abschließen</h1>
+          <Card className="p-4 space-y-4">
+            <p className="text-white/90">
+              Bitte überweisen Sie die Teilnahmegebühr per PayPal oder Banküberweisung.
+              Im Verwendungszweck bitte Ihren Namen und die Namen Ihrer Mitspieler angeben.
+            </p>
+            <div className="grid sm:grid-cols-3 gap-4">
+              <div className="rounded-xl bg-white/5 border border-white/10 p-4">
+                <div className="text-sm text-white/70">fälliger Betrag</div>
+                <div className="text-3xl font-extrabold">{amount}€</div>
+                <div className="text-xs text-white/60">abhängig von Gruppengröße ({count})</div>
+              </div>
+              <div className="rounded-xl bg-white/5 border border-white/10 p-4">
+                <div className="text-sm text-white/70 mb-2">PayPal</div>
+                <button className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-white text-black font-semibold py-2">Mit PayPal zahlen</button>
+              </div>
+              <div className="rounded-xl bg-white/5 border border-white/10 p-4">
+                <div className="text-sm text-white/70 mb-2">Banküberweisung</div>
+                <div className="text-sm space-y-1">
+                  <div><span className="text-white/70">Empfänger:</span> Weekend Football League</div>
+                  <div><span className="text-white/70">IBAN:</span> DE00 0000 0000 0000 0000 00</div>
+                  <div><span className="text-white/70">BIC:</span> ABCDDEFFXXX</div>
+                  <div><span className="text-white/70">Verwendungszweck:</span> {gameday?.label} – {form.type.toUpperCase()}</div>
+                </div>
+              </div>
+            </div>
+            <div className="text-sm text-white/80">Hinweis: Ihre Anmeldung wird erst nach Zahlungseingang bestätigt.</div>
+            <div><button onClick={onBackHome} className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-black font-semibold px-5 py-2">Zurück zur Startseite</button></div>
+          </Card>
+        </div>
+      );
+    }
+
+    function RankingPage({players}){
+      return (
+        <div className="space-y-6">
+          <h1 className="text-2xl font-bold tracking-tight">Tabelle</h1>
+          <Card className="p-0 overflow-hidden">
+            <div className="grid grid-cols-3 bg-white/5 text-sm font-semibold px-4 py-3">
+              <div>Platz</div><div>Spielername</div><div className="text-right">Punkte</div>
+            </div>
+            <div className="divide-y divide-white/10">
+              {players.map((p,i)=>(
+                <div key={p.id} className="grid grid-cols-3 px-4 py-3 text-sm">
+                  <div>{i+1}</div><div>{p.name}</div><div className="text-right font-semibold">{p.points ?? 0}</div>
+                </div>
+              ))}
+              {players.length===0 && <div className="px-4 py-6 text-white/60 text-sm">Noch keine Spieler.</div>}
+            </div>
+          </Card>
+        </div>
+      );
+    }
+
+    function FriendsPage({meId}){
+      const [q,setQ]=useState('');
+      const [results,setResults]=useState([]);
+      const [incoming,setIncoming]=useState([]);
+      const [friends,setFriends]=useState([]);
+
+      async function refresh(){
+        const { data: rel } = await supabase.from('friend_requests')
+          .select('id,from_player,to_player,status')
+          .or(`from_player.eq.${meId},to_player.eq.${meId}`)
+          .eq('status','accepted');
+        const ids = new Set();
+        (rel||[]).forEach(r=> ids.add(r.from_player===meId ? r.to_player : r.from_player));
+        let fList = [];
+        if(ids.size>0){
+          const { data: pl } = await supabase.from('players')
+            .select('id,name,points').in('id', Array.from(ids));
+          fList = (pl||[]).sort((a,b)=>a.name.localeCompare(b.name));
+        }
+        setFriends(fList);
+
+        const { data: pend } = await supabase.from('friend_requests')
+          .select('id,from_player,created_at')
+          .eq('to_player', meId)
+          .eq('status','pending');
+        if(pend?.length){
+          const fromIds = pend.map(p=>p.from_player);
+          const { data: ppl } = await supabase.from('players')
+            .select('id,name,points').in('id', fromIds);
+          const inc = pend.map(p=>({ id:p.id, from: (ppl||[]).find(x=>x.id===p.from_player) })).filter(x=>x.from);
+          setIncoming(inc);
+        }else setIncoming([]);
+      }
+      useEffect(()=>{ if(meId) refresh(); },[meId]);
+
+      async function doSearch(){
+        if(!q.trim()){ setResults([]); return; }
+        const { data } = await supabase.from('players').select('id,name,points')
+          .ilike('name', `%${q}%`).limit(20);
+        const filtered = (data||[]).filter(p=> p.id!==meId && !friends.find(f=>f.id===p.id));
+        setResults(filtered.sort((a,b)=>a.name.localeCompare(b.name)));
+      }
+      async function sendReq(targetId){
+        const { error } = await supabase.from('friend_requests')
+          .insert([{ from_player:meId, to_player:targetId, status:'pending' }]);
+        if(error){ alert('Fehler: '+error.message); return; }
+        alert('Anfrage gesendet.'); setResults(results.filter(r=>r.id!==targetId));
+      }
+      async function accept(id){ await supabase.from('friend_requests').update({status:'accepted'}).eq('id',id); await refresh(); }
+      async function decline(id){ await supabase.from('friend_requests').update({status:'declined'}).eq('id',id); await refresh(); }
+      async function removeFriend(fid){
+        const { data: rows } = await supabase.from('friend_requests').select('id')
+          .or(`and(from_player.eq.${meId},to_player.eq.${fid}),and(from_player.eq.${fid},to_player.eq.${meId})`)
+          .eq('status','accepted');
+        if(rows?.length){
+          const ids = rows.map(r=>r.id);
+          await supabase.from('friend_requests').update({status:'declined'}).in('id', ids);
+        }
+        await refresh();
+      }
+
+      return (
+        <div className="space-y-6">
+          <h1 className="text-2xl font-bold tracking-tight">Freundesliste</h1>
+
+          <Card className="p-4 space-y-3">
+            <div className="text-sm text-white/70">Spieler suchen & Freundschaftsanfrage senden</div>
+            <div className="flex gap-2 flex-col sm:flex-row">
+              <input className="flex-1 px-3 py-2 rounded-xl bg-white/5 border border-white/10"
+                     value={q} onChange={e=>setQ(e.target.value)} placeholder="Name eingeben…"/>
+              <button onClick={doSearch} className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15">Suchen</button>
+            </div>
+            {results.length>0 && (
+              <div className="grid md:grid-cols-2 gap-2">
+                {results.map(p=>(
+                  <div key={p.id} className="flex items-center justify-between rounded-xl bg-white/5 border border-white/10 px-3 py-2">
+                    <div><div className="font-semibold">{p.name}</div><div className="text-xs text-white/60">Punkte {p.points ?? 0}</div></div>
+                    <button onClick={()=>sendReq(p.id)} className="px-3 py-1.5 rounded-xl bg-emerald-500 text-black text-sm font-semibold">Anfrage senden</button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+
+          <Card className="p-4 space-y-3">
+            <div className="text-sm font-semibold">Erhaltene Freundschaftsanfragen</div>
+            <div className="space-y-2">
+              {incoming.map(it=>(
+                <div key={it.id} className="flex items-center justify-between rounded-xl bg-white/5 border border-white/10 px-3 py-2">
+                  <div className="text-sm">von <span className="font-semibold">{it.from?.name}</span></div>
+                  <div className="flex gap-2">
+                    <button onClick={()=>accept(it.id)} className="px-3 py-1.5 rounded-xl bg-emerald-500 text-black text-sm font-semibold">Annehmen</button>
+                    <button onClick={()=>decline(it.id)} className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-sm">Ablehnen</button>
+                  </div>
+                </div>
+              ))}
+              {incoming.length===0 && <div className="text-sm text-white/60">Keine neuen Anfragen.</div>}
+            </div>
+          </Card>
+
+          <Card className="p-4">
+            <div className="text-sm font-semibold mb-2">Deine Freunde</div>
+            <div className="divide-y divide-white/10">
+              {friends.map(p=>(
+                <div key={p.id} className="flex items-center justify-between py-3">
+                  <div>
+                    <div className="font-medium">{p.name}</div>
+                    <div className="text-xs text-white/60">Punkte {p.points ?? 0}</div>
+                  </div>
+                  <div className="flex gap-2">
+                    <button onClick={()=>removeFriend(p.id)} className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-sm">Freund entfernen</button>
+                  </div>
+                </div>
+              ))}
+              {friends.length===0 && <div className="py-6 text-white/60 text-sm">Noch keine Freunde.</div>}
+            </div>
+          </Card>
+        </div>
+      );
+    }
+
+    function AccountPage({user}){
+      const [pwd,setPwd]=useState('');
+      const [msg,setMsg]=useState('');
+      async function changePwd(){
+        if(!pwd || pwd.length<6){ setMsg('Bitte Passwort (min 6 Zeichen).'); return; }
+        const { error } = await supabase.auth.updateUser({ password: pwd });
+        if(error){ setMsg('❌ '+error.message); return; }
+        setMsg('✅ Passwort geändert. Bitte neu einloggen.');
+        await sleep(400); await supabase.auth.signOut(); window.location.reload();
+      }
+      async function softDelete(){
+        if(!confirm('Konto wirklich löschen?')) return;
+        const { data:{user:curr} } = await supabase.auth.getUser();
+        if(!curr?.id) return;
+        await supabase.from('players').update({ deleted_at: new Date().toISOString() }).eq('auth_user_id', curr.id);
+        await supabase.auth.signOut();
+        window.location.reload();
+      }
+      return (
+        <div className="space-y-6">
+          <h1 className="text-2xl font-bold tracking-tight">Konto verwalten</h1>
+          <Card className="p-4 space-y-3">
+            <div className="text-sm text-white/70">Neues Passwort</div>
+            <input type="password" value={pwd} onChange={e=>setPwd(e.target.value)}
+                   className="px-3 py-2 rounded-xl bg-white/5 border border-white/10" placeholder="Neues Passwort"/>
+            <button onClick={changePwd} className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-white/10 hover:bg-white/15 px-4 py-2">Passwort ändern</button>
+            <div className="text-sm">{msg}</div>
+          </Card>
+
+          <Card className="p-4 space-y-3">
+            <div className="text-sm text-white/80">Konto löschen (Soft-Delete)</div>
+            <button onClick={softDelete} className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-rose-600/80 hover:bg-rose-600 px-4 py-2 font-semibold">Konto löschen</button>
+          </Card>
+        </div>
+      );
+    }
+
+    // ===== Haupt-App =====
+    function App(){
+      // NEU: Seite beim Refresh behalten (persistente Route-State)
+      const initialPage = (() => {
+        try { return localStorage.getItem('wfl.page') || 'login'; } catch(e){ return 'login'; }
+      })();
+
+      const [page,setPage]=useState(initialPage); // Landing war 'login' – jetzt aus LocalStorage
+      const [navOpen,setNavOpen]=useState(false);
+      const [user,setUser]=useState(null);
+      const [me,setMe]=useState(null);
+
+      const [gamedays,setGamedays]=useState([]);
+      const [regsByDay,setRegsByDay]=useState({});
+      const [unitsByDay,setUnitsByDay]=useState({});
+      const [top3,setTop3]=useState([]);
+      const [ranking,setRanking]=useState([]);
+
+      const [selectedGameday,setSelectedGameday]=useState(null);
+      const [form,setForm]=useState({ mode:'solo', type:'solo', selected:[] });
+      const [friends,setFriends]=useState([]);
+
+      // NEU: Seite in LocalStorage spiegeln, sobald sie sich ändert
+      useEffect(()=>{
+        try { localStorage.setItem('wfl.page', page); } catch(e){}
+      },[page]);
+
+      useEffect(()=>{(async()=>{
+        const { data:{user:u} } = await supabase.auth.getUser();
+        setUser(u||null);
+      })();
+      const { data: sub } = supabase.auth.onAuthStateChange((_event,session)=>{
+        setUser(session?.user || null);
+      });
+      return ()=>sub.subscription.unsubscribe();
+      },[]);
+
+      // NEU: Wenn user vorhanden und gespeicherte Seite 'login' war, direkt aufs Dashboard;
+      //      ansonsten gespeicherte Seite respektieren (z. B. 'gamedays')
+      useEffect(()=>{
+        if(user){
+          let saved = null; try{ saved = localStorage.getItem('wfl.page'); }catch(e){}
+          if(saved && saved !== 'login'){
+            if(page !== saved) setPage(saved);
+          } else {
+            if(page === 'login') setPage('dashboard');
+          }
+        } else {
+          // wenn ausgeloggt, nur 'register' oder 'login' erlauben
+          if(page !== 'register' && page !== 'login') setPage('login');
+        }
+      },[user]); // eslint-disable-line
+
+      useEffect(()=>{(async()=>{
+        if(!user){ setMe(null); return; }
+        const p = await getOrCreatePlayerForUser(user);
+        setMe(p);
+        await Promise.all([
+          refreshGamedays(),
+          refreshMyRegs(p?.id),
+          refreshMyUnits(p?.id),
+          refreshTop3(),
+          refreshRanking(),
+          refreshFriends(p?.id)
+        ]);
+      })();},[user]);
+
+      async function refreshTop3(){
+        const { data } = await supabase.from('players').select('id,name,points').order('points',{ascending:false}).limit(3);
+        setTop3(data||[]);
+      }
+      async function refreshRanking(){
+        const { data } = await supabase.from('players').select('id,name,points').order('points',{ascending:false}).limit(100);
+        setRanking(data||[]);
+      }
+      async function refreshGamedays(){
+        const { data: gds } = await supabase.from('gamedays')
+          .select('id,label,start_at,total_capacity,notes,is_active,created_at')
+          .eq('is_active', true)
+          .order('created_at',{ascending:false});
+        const { data: regs } = await supabase.from('spieltagsanmeldung')
+          .select('id,spieltag_id,anmeldetyp,status')
+          .neq('status','cancelled');
+        const used = {};
+        (regs||[]).forEach(r=>{
+          const s = groupSizeOf(r.anmeldetyp||'solo');
+          used[r.spieltag_id]=(used[r.spieltag_id]||0)+s;
+        });
+        const enriched = (gds||[]).map(g=>({...g, free: (g.total_capacity||20) - (used[g.id]||0)}));
+        setGamedays(enriched);
+      }
+      async function refreshMyRegs(myId){
+        if(!myId){ setRegsByDay({}); return; }
+        const { data } = await supabase.from('v_my_registrations')
+          .select('id,spieltag_id,status,created_at')
+          .eq('member_id', myId)
+          .order('created_at',{ascending:false});
+        const map={}; (data||[]).forEach(r=>{ if(!map[r.spieltag_id]) map[r.spieltag_id]=r; });
+        setRegsByDay(map);
+      }
+      async function refreshMyUnits(myId){
+        if(!myId){ setUnitsByDay({}); return; }
+        const { data: mems } = await supabase.from('match_unit_members')
+          .select('unit_id,side')
+          .eq('player_id', myId);
+        const ids = (mems||[]).map(m=>m.unit_id);
+        if(!ids.length){ setUnitsByDay({}); return; }
+        // NEU: alle Spalten laden, damit optionale Notiz (note/notes/admin_note/description) vorhanden ist
+        const { data: units } = await supabase.from('match_units')
+          .select('*')
+          .in('id', ids)
+          .eq('published', true);
+        const sideById={}; (mems||[]).forEach(m=>sideById[m.unit_id]=m.side);
+        const map={}; (units||[]).forEach(u=>{
+          (map[u.gameday_id] ||= []).push({...u, side: sideById[u.id]});
+        });
+        setUnitsByDay(map);
+      }
+      async function refreshFriends(myId){
+        if(!myId){ setFriends([]); return; }
+        const { data: rel } = await supabase.from('friend_requests')
+          .select('from_player,to_player,status')
+          .or(`from_player.eq.${myId},to_player.eq.${myId}`)
+          .eq('status','accepted');
+        const ids = new Set();
+        (rel||[]).forEach(r=>ids.add(r.from_player===myId ? r.to_player : r.from_player));
+        if(ids.size===0){ setFriends([]); return; }
+        const { data: ppl } = await supabase.from('players').select('id,name,points').in('id', Array.from(ids));
+        setFriends((ppl||[]).sort((a,b)=>a.name.localeCompare(b.name)));
+      }
+
+      function gotoGamedays(){ setPage('gamedays'); }
+      function startEintragen(g){
+        setSelectedGameday(g);
+        setForm({ mode:'solo', type:'solo', selected:[] });
+        setPage('reg1');
+      }
+
+      async function submitRegistration(){
+        const { data:{user:u} } = await supabase.auth.getUser();
+        if(!u){ setPage('login'); return; }
+        const meRow = await getOrCreatePlayerForUser(u);
+        if(!meRow){ alert('Kein Spielerprofil.'); return; }
+
+        const { data: exists } = await supabase.from('v_my_registrations')
+          .select('id,status').eq('member_id', meRow.id)
+          .eq('spieltag_id', selectedGameday.id)
+          .neq('status','cancelled').limit(1);
+        if(exists && exists.length){ alert('Du (oder deine Gruppe) bist bereits für diesen Spieltag gemeldet.'); return; }
+
+        const friendIds = form.selected.map(p=>p.id);
+        const need = Math.max(0, groupSizeOf(form.type)-1);
+        if(friendIds.length!==need){ alert(`Bitte genau ${need} Mitspieler wählen.`); return; }
+
+        const payload = {
+          spieler_id: meRow.id,
+          spieltag_id: selectedGameday.id,
+          anmeldetyp: form.type,
+          status: 'pending',
+          spieler1: friendIds[0]||null,
+          spieler2: friendIds[1]||null,
+          spieler3: friendIds[2]||null,
+          spieler4: friendIds[3]||null
+        };
+        const { error } = await supabase.from('spieltagsanmeldung').insert([payload]);
+        if(error){ alert('Fehler: '+error.message); return; }
+        await Promise.all([refreshGamedays(), refreshMyRegs(meRow.id)]);
+        setPage('payment');
+      }
+
+      async function cancelPending(regId){
+        const { error } = await supabase.from('spieltagsanmeldung').update({status:'cancelled'}).eq('id', regId);
+        if(error){ alert('Fehler: '+error.message); return; }
+        const meRow = await getOrCreatePlayerForUser(user);
+        await Promise.all([refreshGamedays(), refreshMyRegs(meRow?.id)]);
+      }
+
+      async function doLogout(){
+        await supabase.auth.signOut();
+        setUser(null); setMe(null);
+        setPage('login');
+        try{ localStorage.setItem('wfl.page','login'); }catch(e){}
+      }
+
+      const meWithRank = useMemo(()=>{
+        if(!me || !ranking?.length) return me ? {...me, rank:null} : null;
+        const idx = ranking.findIndex(p=>p.id===me.id);
+        return {...me, rank: idx>=0 ? (idx+1) : null};
+      },[me, ranking]);
+
+      return (
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-5">
+          {/* Header */}
+          <div className="flex items-center justify-between mb-6">
+            <div className="flex items-center gap-3">
+              <button onClick={()=>setNavOpen(true)} className="p-2 rounded-xl hover:bg-white/10 active:scale-[0.98] transition">
+                <IconMenu/>
+              </button>
+              <div className="font-semibold tracking-tight">Weekend Football League</div>
+            </div>
+          </div>
+
+          {/* Seiten */}
+          {page==='login'    && <LoginPage onSuccess={async()=>{ setPage('dashboard'); const { data:{user:u} } = await supabase.auth.getUser(); setUser(u||null); }} goRegister={()=>setPage('register')}/>}
+          {page==='register' && <RegisterPage onDone={()=>setPage('login')}/>}
+
+          {page==='dashboard' && <Dashboard me={meWithRank} top3={top3} onGoGamedays={gotoGamedays}/>}
+          {page==='gamedays'  && <GamedaysPage meId={me?.id} gamedays={gamedays} regsByDay={regsByDay} unitsByDay={unitsByDay} onEintragen={startEintragen} onCancelPending={cancelPending}/>}
+
+          {page==='reg1' && <RegisterStep1 gameday={selectedGameday} form={form} setForm={setForm} onNext={()=>setPage('reg2')} onBack={()=>setPage('gamedays')} friends={friends}/>}
+          {page==='reg2' && <RegisterStep2 gameday={selectedGameday} form={form} onSubmit={submitRegistration} onBack={()=>setPage('reg1')}/>}
+          {page==='payment' && <PaymentPage gameday={selectedGameday} form={form} onBackHome={()=>setPage('dashboard')}/>}
+
+          {page==='ranking' && <RankingPage players={ranking}/>}
+          {page==='friends' && <FriendsPage meId={me?.id}/>}
+          {page==='account' && <AccountPage user={user}/>}
+
+          {/* Side-Nav */}
+          <SideNav open={navOpen} setOpen={setNavOpen} navigate={(p)=>setPage(p)} onLogout={doLogout}/>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+  </script>
+</body>
+</html>
